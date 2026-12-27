@@ -3,18 +3,24 @@
 from pathlib import Path
 import json
 import numpy as np
+from typing import Any, Sequence
+
 import pandas as pd
 import statsmodels.formula.api as smf
 
 ROOT = Path(__file__).resolve().parent
 
 
-def within_transform(values, country, year, tolerance=1e-12):
+def within_transform(
+    values: Any, country: Sequence[Any], year: Sequence[Any], tolerance: float = 1e-12
+) -> np.ndarray:
     """Alternating projections are required for an unbalanced two-way panel."""
     transformed = np.asarray(values, dtype=float).copy()
     codes = [pd.factorize(group, sort=True)[0] for group in (country, year)]
     for _ in range(10000):
         previous = transformed.copy()
+        # Alternately subtract country means and year means until convergence;
+        # for an unbalanced panel a single demeaning pass is not sufficient.
         for groups in codes:
             count = np.bincount(groups)
             sums = np.zeros((len(count), transformed.shape[1]))
@@ -25,7 +31,9 @@ def within_transform(values, country, year, tolerance=1e-12):
     raise ValueError("Unbalanced within projection did not converge")
 
 
-def manual_cluster_covariance(fit, country, year, clustering="two_way"):
+def manual_cluster_covariance(
+    fit: Any, country: Sequence[Any], year: Sequence[Any], clustering: str = "two_way"
+) -> np.ndarray:
     """Aggregate scores independently of statsmodels' cluster covariance routine."""
     x = fit.model.exog
     scores = x * fit.resid.to_numpy()[:, None]
@@ -37,6 +45,7 @@ def manual_cluster_covariance(fit, country, year, clustering="two_way"):
         np.column_stack([country_codes, year_codes]), axis=0, return_inverse=True
     )
     components = []
+    # One sandwich component per grouping: country, year, and their intersection.
     for groups in (country_codes, year_codes, intersections):
         g = int(groups.max() + 1)
         totals = np.zeros((g, k))
@@ -44,6 +53,7 @@ def manual_cluster_covariance(fit, country, year, clustering="two_way"):
         components.append(
             g / (g - 1) * (n - 1) / (n - k) * (bread @ totals.T @ totals @ bread)
         )
+    # Inclusion-exclusion removes the double-counted intersection scores.
     return (
         components[0]
         if clustering == "country"
@@ -51,7 +61,7 @@ def manual_cluster_covariance(fit, country, year, clustering="two_way"):
     )
 
 
-def main():
+def main() -> None:
     data = pd.read_csv(ROOT / "output/panel_data.csv")
     results = json.loads((ROOT / "output/panel_results.json").read_text())
     checks = {}

@@ -7,10 +7,12 @@ import numpy as np
 import pandas as pd
 from .download import COUNTRIES
 
+from typing import Any
+
 YEARS = range(1995, 2025)
 
 
-def verify_snapshot(raw_dir: Path):
+def verify_snapshot(raw_dir: Path) -> dict[str, Any]:
     manifest = json.loads((raw_dir / "download_manifest.json").read_text())
     for filename, source in manifest["sources"].items():
         if "sha256" not in source:
@@ -21,8 +23,10 @@ def verify_snapshot(raw_dir: Path):
     return manifest
 
 
-def read_eurostat(path: Path, variable: str):
+def read_eurostat(path: Path, variable: str) -> pd.DataFrame:
     payload = json.loads(path.read_text())
+    # Eurostat JSON-stat stores values in a flat dict keyed by the row-major
+    # position of the observation across all dimensions listed in "id".
     dimensions = payload["id"]
     categories = {
         key: payload["dimension"][key]["category"]["index"] for key in dimensions
@@ -39,11 +43,14 @@ def read_eurostat(path: Path, variable: str):
             if str(year) not in categories["time"]:
                 continue
             choices = {"geo": country, "time": str(year)}
+            # Every other dimension was checked above to hold a single category,
+            # so its position is fixed; look up geo and time explicitly.
             indices = [
                 categories[key][choices.get(key, next(iter(categories[key])))]
                 for key in dimensions
             ]
             index = str(np.ravel_multi_index(indices, payload["size"]))
+            # Missing observations are simply absent from the sparse "value" dict.
             value = payload["value"].get(index, np.nan)
             if pd.notna(value) and (not np.isfinite(value) or value <= 0):
                 raise ValueError(f"Nonpositive/nonfinite {variable}: {country}, {year}")
@@ -60,7 +67,7 @@ def read_eurostat(path: Path, variable: str):
     return pd.DataFrame(rows)
 
 
-def annual_house_prices(path: Path):
+def annual_house_prices(path: Path) -> pd.DataFrame:
     quarterly = pd.read_csv(path, parse_dates=["observation_date"])
     columns = [column for column in quarterly if column != "observation_date"]
     if len(columns) != 1:
@@ -75,11 +82,12 @@ def annual_house_prices(path: Path):
     if not np.isfinite(observed).all() or not observed.gt(0).all():
         raise ValueError(f"Invalid house-price index in {path.name}")
     annual = quarterly.groupby("year").value.agg(["mean", "count"]).reindex(YEARS)
+    # Require all four quarters so partially observed years are treated as missing.
     annual["house"] = annual["mean"].where(annual["count"].eq(4))
     return annual[["house", "count"]].rename(columns={"count": "house_quarters"})
 
 
-def add_growth(data):
+def add_growth(data: pd.DataFrame) -> pd.DataFrame:
     """Use a complete calendar grid so missing years cannot be closed by differencing."""
     data = data.sort_values(["country", "year"]).copy()
     if data.duplicated(["country", "year"]).any():
@@ -87,6 +95,8 @@ def add_growth(data):
     for country, group in data.groupby("country"):
         if group.year.tolist() != list(YEARS):
             raise ValueError(f"Incomplete calendar grid for {country}")
+    # Differencing within country on the complete grid means a gap produces NaN
+    # rather than a multi-year change mislabelled as annual growth.
     for variable in ("manufacturing", "equipment", "ipp", "gdp", "house"):
         data["g_" + variable] = (
             np.log(data[variable]).groupby(data.country).diff() * 100
@@ -98,7 +108,7 @@ def add_growth(data):
     return data
 
 
-def build_panel(raw_dir: Path):
+def build_panel(raw_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     manifest = verify_snapshot(raw_dir)
     index = pd.MultiIndex.from_product([COUNTRIES, YEARS], names=["country", "year"])
     data = index.to_frame(index=False)

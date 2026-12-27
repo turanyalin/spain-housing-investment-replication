@@ -8,7 +8,7 @@ from .reporting import write_outputs, make_figures
 ROOT = Path(__file__).resolve().parent
 
 
-def main():
+def main() -> None:
     data, coverage = build_panel(ROOT / "raw")
     results = estimate_panel(data)
     write_outputs(data, coverage, results, ROOT / "output")

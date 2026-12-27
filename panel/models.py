@@ -1,5 +1,7 @@
 """Two-way fixed-effects OLS with country-and-year clustered covariance."""
 
+from typing import Any, Sequence
+
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -8,13 +10,17 @@ from statsmodels.stats.sandwich_covariance import cov_cluster_2groups
 
 
 def fit_panel(
-    data, outcome="g_manufacturing", controls=("g_gdp",), clustering="two_way"
-):
+    data: pd.DataFrame,
+    outcome: str = "g_manufacturing",
+    controls: Sequence[str] = ("g_gdp",),
+    clustering: str = "two_way",
+) -> dict[str, Any]:
     terms = ["g_house", *controls]
     sample = (
         data.dropna(subset=[outcome, *terms]).sort_values(["country", "year"]).copy()
     )
     counts = sample.groupby("country").size()
+    # Countries observed only once contribute no within-country variation.
     sample = sample[sample.country.isin(counts[counts > 1].index)].copy()
     if sample.duplicated(["country", "year"]).any():
         raise ValueError("Panel regression requires unique country-year cells")
@@ -28,10 +34,13 @@ def fit_panel(
     g_country, g_year = len(countries), len(years)
     if min(g_country, g_year) < 2:
         raise ValueError("At least two country and year clusters are required")
+    # Two-way covariance = V_country + V_year - V_country-and-year intersection,
+    # each with its own G/(G-1) * (N-1)/(N-K) finite-sample correction.
     both, country_cov, year_cov = cov_cluster_2groups(
         fit, country_codes, year_codes, use_correction=True
     )
     covariance = both if clustering == "two_way" else country_cov
+    # Cameron, Gelbach, and Miller (2011): use the smaller cluster count minus one.
     df_inference = (
         min(g_country, g_year) - 1 if clustering == "two_way" else g_country - 1
     )
@@ -53,6 +62,7 @@ def fit_panel(
             lo=float(beta - critical * se),
             hi=float(beta + critical * se),
         )
+    # Fixed-effects-only model, used as the denominator of the within R-squared.
     null = smf.ols(outcome + " ~ C(country) + C(year)", data=sample).fit()
     return dict(
         n=int(n),
@@ -77,10 +87,11 @@ def fit_panel(
     )
 
 
-def estimate_panel(data):
+def estimate_panel(data: pd.DataFrame) -> dict[str, Any]:
     baseline = data[data.baseline_sample].copy()
     recent = baseline[baseline.year.between(2010, 2024)]
     complete = recent.groupby("country").size()
+    # Balanced sample: countries observed in all 15 growth years from 2010 to 2024.
     balanced = recent[recent.country.isin(complete[complete.eq(15)].index)]
     specs = {
         "P1_house": (baseline, "g_manufacturing", (), "two_way"),
